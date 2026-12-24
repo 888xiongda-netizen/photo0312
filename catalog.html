@@ -445,7 +445,7 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     imgQueryUrl: '', imgLoaded: false, imgBusy: false,
     crop: { x: 0.15, y: 0.12, w: 0.70, h: 0.76 },
     cropDrag: null,
-    restock: [], restockSaveTimer: null
+    restock: [], restockSaveTimer: null, restockExportBusy: false
   };
 
   // ---------- 工具 ----------
@@ -960,7 +960,7 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     const out = [];
     restockGroups().forEach((g) => {
       g.items.forEach((it) => {
-        out.push({ supplier: g.supplier, code: it.code, barcode: it.barcode, name: it.name, spec: it.spec, unit: it.unit, qty: it.qty, note: it.note });
+        out.push({ id: it.id, photo: it.photo || '', supplier: g.supplier, code: it.code, barcode: it.barcode, name: it.name, spec: it.spec, unit: it.unit, qty: it.qty, note: it.note });
       });
     });
     return out;
@@ -1001,11 +1001,13 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     const cols = opt.widths.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('');
     const freeze = opt.freezeRows ? '<pane ySplit="' + opt.freezeRows + '" topLeftCell="A' + (opt.freezeRows + 1) + '" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft"/>' : '<selection/>';
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"' + (opt.hasDrawing ? ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' : '') + '>' +
       '<dimension ref="' + opt.dimension + '"/><sheetViews><sheetView' + (opt.tabSelected ? ' tabSelected="1"' : '') + ' workbookViewId="0">' + freeze + '</sheetView></sheetViews>' +
       '<sheetFormatPr defaultRowHeight="15"/><cols>' + cols + '</cols><sheetData>' + opt.rowsXml.join('') + '</sheetData>' +
       (opt.autoFilter ? '<autoFilter ref="' + opt.autoFilter + '"/>' : '') +
-      '<pageMargins left="0.6" right="0.6" top="0.7" bottom="0.7" header="0.3" footer="0.3"/></worksheet>';
+      '<pageMargins left="0.6" right="0.6" top="0.7" bottom="0.7" header="0.3" footer="0.3"/>' +
+      (opt.hasDrawing ? '<drawing r:id="rId1"/>' : '') +
+      '</worksheet>';
   }
   const RESTOCK_STYLES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
@@ -1032,43 +1034,99 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>' +
     '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>' +
     '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
-  function exportRestockXlsx() {
+  function loadImageElement(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('图片无法读取'));
+      img.src = src;
+    });
+  }
+  async function imageToJpegBytes(src, maxW, maxH) {
+    const img = await loadImageElement(src);
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    if (!iw || !ih) throw new Error('无图片');
+    const scale = Math.min(maxW / iw, maxH / ih);
+    const w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+    try { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; } catch (e) {}
+    ctx.drawImage(img, 0, 0, w, h);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.78));
+    if (!blob) throw new Error('图片转换失败');
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), w: w, h: h };
+  }
+  async function exportRestockXlsx() {
+    if (state.restockExportBusy) return;
     const rows = restockEffectiveFlat();
     if (!rows.length) { toast('补货单还是空的', 'err'); return; }
+    const btn = $('#btn-restock-xlsx');
+    state.restockExportBusy = true;
+    const oldBtnText = btn ? btn.textContent : '导出 Excel';
+    if (btn) { btn.disabled = true; btn.textContent = '正在生成…'; }
     try {
       const now = new Date();
       const dateText = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
       const totalQty = rows.reduce((s, r) => s + (r.qty || 0), 0);
+      // 把商品照片压成小 JPEG 嵌入 Excel（Excel/WPS 兼容）
+      for (let i = 0; i < rows.length; i++) {
+        rows[i].img = null;
+        if (rows[i].photo) {
+          try { rows[i].img = await imageToJpegBytes(rows[i].photo, 86, 102); }
+          catch (e) { console.warn('补货单图片处理失败：' + (rows[i].name || ''), e); }
+        }
+        if (i % 5 === 0) await new Promise((r) => setTimeout(r, 0));
+      }
       const ST = { title: 1, info: 2, header: 3, text: 4, textAlt: 5, center: 6, centerAlt: 7, num: 8 };
-      const widths1 = [6, 24, 12, 16, 34, 14, 8, 10, 20];
-      const headers1 = ['序号', '供应商', '商品编码', '国际条码', '商品名称', '规格', '单位', '补货数量', '备注'];
+      const widths1 = [6, 16, 24, 12, 16, 34, 14, 8, 10, 20];
+      const headers1 = ['序号', '商品图片', '供应商', '商品编码', '国际条码', '商品名称', '规格', '单位', '补货数量', '备注'];
       const r1 = [];
       r1.push(xRow(1, [xCellStr('A1', ST.title, '补货单（' + dateText + '，共 ' + rows.length + ' 个商品，总数量 ' + totalQty + '）')], 24));
-      r1.push(xRow(2, [xCellStr('A2', ST.info, '导出时间：' + now.toLocaleString() + '；按供应商分组排列，可直接发给供应商下单。')]));
+      r1.push(xRow(2, [xCellStr('A2', ST.info, '导出时间：' + now.toLocaleString() + '；商品图片已嵌入“商品图片”列；按供应商分组排列，可直接发给供应商下单。')]));
       r1.push(xRow(3, headers1.map((h, i) => xCellStr(xColName(i) + '3', ST.header, h)), 30));
-      let rn = 4;
+      const mediaFiles = [];
+      const drawingAnchors = [];
+      const drawingRels = [];
+      let rn = 4, mediaIdx = 0;
       rows.forEach((x, idx) => {
         const alt = (rn % 2 === 0);
         r1.push(xRow(rn, [
           xCellStr('A' + rn, alt ? ST.centerAlt : ST.center, String(idx + 1)),
-          xCellStr('B' + rn, alt ? ST.textAlt : ST.text, x.supplier),
-          xCellStr('C' + rn, alt ? ST.centerAlt : ST.center, x.code),
-          xCellStr('D' + rn, alt ? ST.centerAlt : ST.center, x.barcode),
-          xCellStr('E' + rn, alt ? ST.textAlt : ST.text, x.name),
-          xCellStr('F' + rn, alt ? ST.centerAlt : ST.center, x.spec),
-          xCellStr('G' + rn, alt ? ST.centerAlt : ST.center, x.unit),
-          xCellNum('H' + rn, ST.num, x.qty),
-          xCellStr('I' + rn, alt ? ST.textAlt : ST.text, x.note)
-        ]));
+          xCellStr('B' + rn, alt ? ST.centerAlt : ST.center, ''),
+          xCellStr('C' + rn, alt ? ST.textAlt : ST.text, x.supplier),
+          xCellStr('D' + rn, alt ? ST.centerAlt : ST.center, x.code),
+          xCellStr('E' + rn, alt ? ST.centerAlt : ST.center, x.barcode),
+          xCellStr('F' + rn, alt ? ST.textAlt : ST.text, x.name),
+          xCellStr('G' + rn, alt ? ST.centerAlt : ST.center, x.spec),
+          xCellStr('H' + rn, alt ? ST.centerAlt : ST.center, x.unit),
+          xCellNum('I' + rn, ST.num, x.qty),
+          xCellStr('J' + rn, alt ? ST.textAlt : ST.text, x.note)
+        ], 84));
+        if (x.img) {
+          mediaIdx++;
+          const mediaName = 'image' + mediaIdx + '.jpeg';
+          mediaFiles.push({ name: 'xl/media/' + mediaName, bytes: x.img.bytes });
+          drawingRels.push('<Relationship Id="rId' + mediaIdx + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/' + mediaName + '"/>');
+          const cx = x.img.w * 9525, cy = x.img.h * 9525;
+          const colOff = Math.max(0, Math.round((118 - x.img.w) / 2)) * 9525 + 30000;
+          const rowOff = Math.max(0, Math.round((112 - x.img.h) / 2)) * 9525 + 30000;
+          drawingAnchors.push('<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>' + colOff + '</xdr:colOff><xdr:row>' + (rn - 1) + '</xdr:row><xdr:rowOff>' + rowOff + '</xdr:rowOff></xdr:from>' +
+            '<xdr:ext cx="' + cx + '" cy="' + cy + '"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="' + (mediaIdx + 1) + '" name="商品图片' + mediaIdx + '"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>' +
+            '<xdr:blipFill><a:blip r:embed="rId' + mediaIdx + '"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>' +
+            '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>');
+        }
         rn++;
       });
-      const sheet1 = xSheetXml({ tabSelected: true, widths: widths1, rowsXml: r1, freezeRows: 3, dimension: 'A1:I' + (rn - 1), autoFilter: 'A3:I' + (rn - 1) });
+      const hasImages = mediaIdx > 0;
+      const sheet1 = xSheetXml({ tabSelected: true, widths: widths1, rowsXml: r1, freezeRows: 3, dimension: 'A1:J' + (rn - 1), autoFilter: 'A3:J' + (rn - 1), hasDrawing: hasImages });
       const groups = restockGroups();
       const widths2 = [6, 30, 12, 16];
       const headers2 = ['序号', '供应商', '商品数', '补货数量合计'];
       const r2 = [];
       r2.push(xRow(1, [xCellStr('A1', ST.title, '供应商补货汇总（共 ' + groups.length + ' 家供应商）')], 24));
-      r2.push(xRow(2, [xCellStr('A2', ST.info, '补货单日期：' + dateText)]) );
+      r2.push(xRow(2, [xCellStr('A2', ST.info, '补货单日期：' + dateText)]));
       r2.push(xRow(3, headers2.map((h, i) => xCellStr(xColName(i) + '3', ST.header, h)), 30));
       let rn2 = 4;
       groups.forEach((g, idx) => {
@@ -1082,8 +1140,11 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
         rn2++;
       });
       const sheet2 = xSheetXml({ widths: widths2, rowsXml: r2, freezeRows: 3, dimension: 'A1:D' + (rn2 - 1), autoFilter: 'A3:D' + (rn2 - 1) });
+      let ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+      if (hasImages) ct += '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
+      ct += '</Types>';
       const files = {
-        '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+        '[Content_Types].xml': ct,
         '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
         'xl/workbook.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView firstSheet="0"/></bookViews><sheets><sheet name="补货单" sheetId="1" r:id="rId2"/><sheet name="供应商汇总" sheetId="2" r:id="rId3"/></sheets><calcPr calcId="144525"/></workbook>',
         'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
@@ -1091,15 +1152,25 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
         'xl/worksheets/sheet1.xml': sheet1,
         'xl/worksheets/sheet2.xml': sheet2
       };
+      if (hasImages) {
+        files['xl/worksheets/_rels/sheet1.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>';
+        files['xl/drawings/drawing1.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' + drawingAnchors.join('') + '</xdr:wsDr>';
+        files['xl/drawings/_rels/drawing1.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' + drawingRels.join('') + '</Relationships>';
+        mediaFiles.forEach((mf) => { files[mf.name] = mf.bytes; });
+      }
       const packed = {};
-      Object.keys(files).forEach((k) => { packed[k] = new TextEncoder().encode(files[k]); });
+      const enc = new TextEncoder();
+      Object.keys(files).forEach((k) => { packed[k] = (files[k] instanceof Uint8Array) ? files[k] : enc.encode(files[k]); });
       const zip = fflate.zipSync(packed, { level: 3 });
       const name = '补货单_' + dateStamp(now) + '.xlsx';
       downloadBlob(new Blob([zip], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name);
-      toast('已导出：' + name);
+      toast('已导出：' + name + '（含 ' + mediaIdx + ' 张商品图片）');
     } catch (e) {
       console.error(e);
       toast('导出 Excel 失败：' + (e.message || e), 'err');
+    } finally {
+      state.restockExportBusy = false;
+      if (btn) { btn.textContent = oldBtnText; btn.disabled = !state.restock.length; }
     }
   }
   function copyTextFallback(text) {
