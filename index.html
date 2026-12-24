@@ -208,8 +208,10 @@ details.update-list .up-body { font-size: 12px; color: var(--muted); margin-top:
       <div class="up-body">
         内置清单来自 2026-12-19 商品档案：<b>经营方式 = 购销</b> 且不在 17 家中国供应商名单内的本地供应商商品，共 35 家 2638 个。<br>
         以后导入最新「商品档案」xlsx 时：按表里的「经营方式 = 购销」筛选（排除联营 / 代销），并排除 17 家中国供应商（雕牌、福州恒辉、广州大通、和生家具、焕兴不锈钢、焕兴陶瓷、丽家、隆盛、闽清立白、蓬莱纸业、启恒、鑫莱源、裕宝玻璃品、裕华、震生家居、纸老虎（恒安）、中昌永和）；原清单已有商品和已拍照片会保留。<br>
-        <label class="update-label">选择商品档案 xlsx<input id="arch-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+        导入完成后，商品清单会<b>自动保存在这台设备的浏览器里</b>，关闭页面再打开仍然在（同一个浏览器/网址）；清除浏览器数据会丢失，需要重新导入商品档案。
+        <div style="margin-top:7px"><label class="update-label">选择商品档案 xlsx<input id="arch-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label></div>
         <span id="arch-msg"></span>
+        <div style="margin-top:7px"><button id="btn-reset-catalog" class="btn ghost sm" type="button">恢复内置商品清单（不删照片）</button></div>
       </div>
     </details>
   </section>
@@ -1959,6 +1961,8 @@ window.PHOTO_PRODUCTS_B64 = "H4sIAAAAAAAC/7y9W3MVSZYu+FfGum3MyMyzU3G/PAJZCZNJ1ql
   };
   const LS_KEY = 'photo0312_quality_v1';
   const DB_NAME = 'photo0312_db';
+  const CAT_DB_NAME = 'photo0312_catalog_db';
+  const CAT_LS_KEY = 'photo0312_catalog_v1';
   // 17 家中国供应商：即使经营方式是购销，也不在本工具拍照范围内
   const CN17 = ['雕牌', '福州恒辉', '广州大通', '和生家具', '焕兴（不锈钢）', '焕兴(陶瓷)', '丽家', '隆盛', '闽清立白', '蓬莱纸业', '启恒', '鑫莱源', '裕宝玻璃品', '裕华', '震生家居', '纸老虎（恒安）', '中昌永和'];
   const CN17_SET = new Set(CN17);
@@ -1967,6 +1971,7 @@ window.PHOTO_PRODUCTS_B64 = "H4sIAAAAAAAC/7y9W3MVSZYu+FfGum3MyMyzU3G/PAJZCZNJ1ql
     products: [], byCode: new Map(), suppliers: [],
     meta: new Map(),            // code -> meta（不含 blob，启动时从 IndexedDB 读）
     db: null, dbOk: false, memBlobs: new Map(),
+    catDb: null,
     quality: 'balanced',
     filter: 'all', selectedSupplier: '', search: '', limit: 80, filtered: [],
     currentCode: null, currentUrl: '', currentBlob: null,
@@ -2073,6 +2078,104 @@ window.PHOTO_PRODUCTS_B64 = "H4sIAAAAAAAC/7y9W3MVSZYu+FfGum3MyMyzU3G/PAJZCZNJ1ql
     const el = $('#db-warn');
     if (!text) { el.classList.add('hidden'); return; }
     el.textContent = text; el.classList.remove('hidden');
+  }
+
+  // ---------- 保存导入的商品清单（独立数据库，避免升级旧库被另一个标签页卡住） ----------
+  function openCatalogDb() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error('浏览器不支持 IndexedDB')); return; }
+      const req = indexedDB.open(CAT_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('catalog')) db.createObjectStore('catalog', { keyPath: 'key' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('打开清单数据库失败'));
+      req.onblocked = () => reject(new Error('清单数据库被其他页面占用'));
+    });
+  }
+  function catDbGet() {
+    return new Promise((resolve, reject) => {
+      const tx = state.catDb.transaction('catalog', 'readonly');
+      const req = tx.objectStore('catalog').get('current');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function catDbPut(items) {
+    return new Promise((resolve, reject) => {
+      const tx = state.catDb.transaction('catalog', 'readwrite');
+      tx.objectStore('catalog').put({ key: 'current', items: items, savedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('保存清单被中断'));
+    });
+  }
+  function catDbDelete() {
+    return new Promise((resolve, reject) => {
+      const tx = state.catDb.transaction('catalog', 'readwrite');
+      tx.objectStore('catalog').delete('current');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+  function normalizeCatalogItems(items) {
+    if (!Array.isArray(items)) return null;
+    const list = []; const seen = new Set();
+    items.forEach((x) => {
+      if (!x) return;
+      const code = String(x.code || '').trim();
+      if (!code || seen.has(code)) return;
+      seen.add(code);
+      list.push({
+        code: code,
+        barcode: String(x.barcode || '').trim(), name: String(x.name || '').trim(),
+        catname: String(x.catname || '').trim(), spec: String(x.spec || '').trim(),
+        unit: String(x.unit || '').trim(), supplier: String(x.supplier || '').trim(),
+        price: String(x.price || '').trim(), cat: String(x.cat || '').trim()
+      });
+    });
+    return list.length ? list : null;
+  }
+  async function saveCatalogItems(list) {
+    const plain = list.map((p) => ({
+      code: p.code || '', barcode: p.barcode || '', name: p.name || '',
+      catname: p.catname || '', spec: p.spec || '', unit: p.unit || '',
+      supplier: p.supplier || '', price: p.price || '', cat: p.cat || ''
+    }));
+    try {
+      if (!state.catDb) state.catDb = await openCatalogDb();
+      await catDbPut(plain);
+      try { localStorage.removeItem(CAT_LS_KEY); } catch (e) {}
+      return true;
+    } catch (e) {
+      console.warn('保存商品清单到数据库失败，改用 localStorage', e);
+      try { localStorage.setItem(CAT_LS_KEY, JSON.stringify(plain)); return true; }
+      catch (e2) { console.warn('保存商品清单失败', e2); return false; }
+    }
+  }
+  async function loadSavedCatalog() {
+    try {
+      if (!state.catDb) state.catDb = await openCatalogDb();
+      const rec = await catDbGet();
+      const list = normalizeCatalogItems(rec && rec.items);
+      if (list) return list;
+    } catch (e) { console.warn('读取清单数据库失败', e); }
+    try {
+      const raw = localStorage.getItem(CAT_LS_KEY);
+      if (raw) {
+        const list = normalizeCatalogItems(JSON.parse(raw));
+        if (list) return list;
+      }
+    } catch (e) {}
+    return null;
+  }
+  async function clearSavedCatalog() {
+    try {
+      if (!state.catDb) state.catDb = await openCatalogDb();
+      await catDbDelete();
+    } catch (e) {}
+    try { localStorage.removeItem(CAT_LS_KEY); } catch (e) {}
   }
 
   // ---------- 商品清单 / 本地供应商 ----------
@@ -2544,8 +2647,10 @@ window.PHOTO_PRODUCTS_B64 = "H4sIAAAAAAAC/7y9W3MVSZYu+FfGum3MyMyzU3G/PAJZCZNJ1ql
       buildSuppliers();
       if (state.selectedSupplier && !state.suppliers.some((s) => s.name === state.selectedSupplier)) state.selectedSupplier = '';
       state.limit = 80;
-      msg.textContent = '已更新商品清单：共 ' + state.products.length + ' 个商品，' + state.suppliers.length + ' 家本地购销供应商（不含17家中国供应商及联营/代销；已保留原清单商品和已拍照片）';
-      toast('商品清单已更新：' + state.products.length + ' 个');
+      const savedOk = await saveCatalogItems(state.products);
+      msg.textContent = '已更新商品清单：共 ' + state.products.length + ' 个商品，' + state.suppliers.length + ' 家本地购销供应商（不含17家中国供应商及联营/代销；已保留原清单商品和已拍照片）' +
+        (savedOk ? '；已保存到本机，关闭页面再打开仍然在' : '；但保存到本机失败，请不要关闭页面，或换 Chrome/Edge 重新导入');
+      toast(savedOk ? ('商品清单已更新并保存：' + state.products.length + ' 个') : '商品清单已更新，但保存到本机失败', savedOk ? '' : 'err');
       if (state.currentCode && !state.byCode.has(state.currentCode)) closeDetail();
       renderAll();
     } catch (e) {
@@ -2634,6 +2739,17 @@ window.PHOTO_PRODUCTS_B64 = "H4sIAAAAAAAC/7y9W3MVSZYu+FfGum3MyMyzU3G/PAJZCZNJ1ql
       const f = e.target.files && e.target.files[0];
       if (f) handleArchFile(f);
     });
+    $('#btn-reset-catalog').addEventListener('click', async () => {
+      if (!window.confirm('确定清除已导入保存的商品清单，恢复内置的商品清单吗？\n已经拍好的照片不会删除。')) return;
+      await clearSavedCatalog();
+      initProducts();
+      if (state.currentCode && !state.byCode.has(state.currentCode)) closeDetail();
+      state.selectedSupplier = ''; state.search = ''; state.filter = 'all'; state.limit = 80;
+      $('#search-input').value = ''; $('#filter-select').value = 'all';
+      $('#arch-msg').textContent = '已恢复内置商品清单（共 ' + state.products.length + ' 个商品，已拍照片保留）。';
+      toast('已恢复内置商品清单');
+      renderAll();
+    });
   }
 
   async function start() {
@@ -2652,6 +2768,16 @@ window.PHOTO_PRODUCTS_B64 = "H4sIAAAAAAAC/7y9W3MVSZYu+FfGum3MyMyzU3G/PAJZCZNJ1ql
       state.dbOk = false;
       showDbWarn('这个浏览器环境不支持本地数据库（可能是无痕模式/本地文件限制），照片只保存在当前页面，关闭页面前请务必先导出 Excel 或 ZIP。');
     }
+    try {
+      const saved = await loadSavedCatalog();
+      if (saved) {
+        state.products = sortProductsBySupplier(saved);
+        state.byCode = new Map(); state.products.forEach((p) => state.byCode.set(p.code, p));
+        buildSuppliers();
+        if (state.selectedSupplier && !state.suppliers.some((s) => s.name === state.selectedSupplier)) state.selectedSupplier = '';
+        $('#arch-msg').textContent = '已加载上次导入保存的商品清单：共 ' + state.products.length + ' 个商品，' + state.suppliers.length + ' 家供应商（已拍照片保留）。';
+      }
+    } catch (e) { console.warn('加载已保存的商品清单失败', e); }
     renderAll();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
