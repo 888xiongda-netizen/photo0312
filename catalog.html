@@ -135,6 +135,10 @@ details.manage-box summary { font-size: 13px; color: #315049; font-weight: 650; 
 .img-pick .hint { text-align: left; }
 .img-pick-btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 12px 0; }
 .img-tip { font-size: 12px; color: var(--muted); line-height: 1.65; text-align: left; background: #f7faf8; border: 1px solid var(--line); padding: 8px 10px; border-radius: 10px; margin: 8px 0 0; }
+.import-list { margin: 0 0 10px; padding-left: 20px; color: #315049; font-size: 13px; line-height: 1.8; }
+.import-list code { background: #eef4f1; padding: 1px 5px; border-radius: 5px; font-size: 12px; word-break: break-all; }
+.import-result { margin-top: 10px; font-size: 13px; line-height: 1.75; color: #065f46; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 11px; padding: 9px 11px; white-space: pre-wrap; }
+.import-result b { color: #064e3b; }
 .crop-tip { font-size: 12.5px; color: #315049; margin-bottom: 8px; line-height: 1.6; }
 .crop-area { text-align: center; }
 .crop-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; border-radius: 10px; overflow: hidden; background: #0b1512; touch-action: none; }
@@ -205,7 +209,7 @@ details.manage-box summary { font-size: 13px; color: #315049; font-weight: 650; 
     <div class="search-row">
       <input id="search-input" type="search" autocomplete="off" placeholder="搜国际条码 / 品名 / 商品编码 / 供应商">
       <button id="btn-image-search" class="btn ghost" type="button">📷 图片搜索</button>
-      <button id="btn-add" class="btn primary" type="button">＋ 新增商品</button>
+      <button id="btn-import" class="btn primary" type="button">📥 导入拍照记录</button>
       <button id="btn-restock" class="btn restock" type="button">🧾 补货单 <span id="restock-count">0</span></button>
     </div>
     <div class="stat-line" id="stat-line"></div>
@@ -253,6 +257,7 @@ details.manage-box summary { font-size: 13px; color: #315049; font-weight: 650; 
       <div class="manage-body">
         <p class="hint">新增商品、删除操作和补货单保存在本机浏览器（IndexedDB）。换电脑、换浏览器或清理浏览器数据前，请先导出备份。内置 431 个商品和照片已经在网页里，备份文件只记录你新增的商品照片、删除清单和当前补货单。</p>
         <div class="manage-actions">
+          <button id="btn-import-manage" class="btn ghost sm" type="button">📥 导入拍照记录</button>
           <button id="btn-export-backup" class="btn ghost sm" type="button">导出修改备份（JSON）</button>
           <label class="btn ghost sm file-btn">恢复备份<input id="import-backup-input" type="file" accept=".json,application/json"></label>
           <button id="btn-export-csv" class="btn ghost sm" type="button">导出商品清单 CSV</button>
@@ -284,6 +289,33 @@ details.manage-box summary { font-size: 13px; color: #315049; font-weight: 650; 
       <span class="count" id="detail-source"></span>
       <button id="btn-delete-product" class="btn danger sm" type="button">删除商品</button>
       <button id="detail-close2" class="btn primary sm" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-import" class="modal-mask hidden">
+  <div class="modal import-modal">
+    <div class="modal-head">
+      <h3>导入拍照记录</h3>
+      <button id="import-close" class="modal-x" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint">不需要手动录入：直接导入从 <b>photo0312</b> 拍照工具导出的文件，一次带回商品信息和照片。</p>
+      <ul class="import-list">
+        <li><b>Excel（含照片）</b>：如 <code>本地商品拍照记录_日期.xlsx</code>（旧版 <code>0312商品拍照记录_日期.xlsx</code> 也支持）</li>
+        <li><b>ZIP 照片包</b>：如 <code>本地商品拍照照片包_日期.zip</code>（旧版 <code>0312拍照照片包_日期.zip</code> 也支持）</li>
+      </ul>
+      <p class="hint">只导入「已拍商品」里带照片的商品；图册里已经有相同国际条码或商品编码的商品会跳过不重复；导入后的商品自动支持文字搜索、图片搜索和补货单。</p>
+      <div class="img-pick-btns">
+        <label class="btn primary file-btn">选择 Excel / ZIP 文件<input id="import-photo-input" type="file" accept=".xlsx,.zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/zip"></label>
+      </div>
+      <div id="import-msg" class="msg"></div>
+      <div id="import-result" class="import-result hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="count">导入商品保存在本机浏览器里</span>
+      <button id="import-manual-add" class="btn ghost sm" type="button">手动新增单个商品</button>
+      <button id="import-close2" class="btn primary sm" type="button">关闭</button>
     </div>
   </div>
 </div>
@@ -445,7 +477,8 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     imgQueryUrl: '', imgLoaded: false, imgBusy: false,
     crop: { x: 0.15, y: 0.12, w: 0.70, h: 0.76 },
     cropDrag: null,
-    restock: [], restockSaveTimer: null, restockExportBusy: false
+    restock: [], restockSaveTimer: null, restockExportBusy: false,
+    importBusy: false
   };
 
   // ---------- 工具 ----------
@@ -1342,6 +1375,7 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     const open = !$('#modal-detail').classList.contains('hidden') ||
       !$('#modal-add').classList.contains('hidden') ||
       !$('#modal-img').classList.contains('hidden') ||
+      !$('#modal-import').classList.contains('hidden') ||
       !$('#modal-restock').classList.contains('hidden') ||
       !$('#lightbox').classList.contains('hidden');
     document.body.style.overflow = open ? 'hidden' : '';
@@ -1668,6 +1702,377 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
     }
   }
 
+  // ---------- 导入拍照记录（photo0312 导出的 Excel / ZIP） ----------
+  function xmlDocOf(text) { return new DOMParser().parseFromString(text, 'application/xml'); }
+  function localEls(root, name) { return root ? Array.prototype.slice.call(root.getElementsByTagNameNS('*', name)) : []; }
+  function zipDirname(p) { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); }
+  function zipBasename(p) { const i = p.lastIndexOf('/'); return i < 0 ? p : p.slice(i + 1); }
+  function resolveZipPath(baseDir, target) {
+    if (!target) return '';
+    if (target.charAt(0) === '/') return target.replace(/^\/+/, '');
+    const parts = (baseDir ? baseDir.split('/') : []).concat(target.split('/'));
+    const out = [];
+    parts.forEach((seg) => {
+      if (!seg || seg === '.') return;
+      if (seg === '..') out.pop(); else out.push(seg);
+    });
+    return out.join('/');
+  }
+  function parseRelsText(text) {
+    const map = {};
+    if (!text) return map;
+    const doc = xmlDocOf(text);
+    localEls(doc, 'Relationship').forEach((r) => {
+      const id = r.getAttribute('Id'), target = r.getAttribute('Target');
+      if (id && target) map[id] = { target: target, type: r.getAttribute('Type') || '' };
+    });
+    return map;
+  }
+  function relIdOf(el) {
+    const attrs = el.attributes || [];
+    for (let i = 0; i < attrs.length; i++) if (attrs[i].localName === 'id') return attrs[i].value;
+    return '';
+  }
+  function colLettersToIndex(letters) {
+    let n = 0;
+    for (let i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64);
+    return n - 1;
+  }
+  function parseSheetRowsXml(xmlText, shared) {
+    const doc = xmlDocOf(xmlText);
+    const rows = [];
+    localEls(doc, 'row').forEach((rowEl) => {
+      const rAttr = parseInt(rowEl.getAttribute('r'), 10);
+      const rIdx = isFinite(rAttr) ? rAttr - 1 : rows.length;
+      const cols = [];
+      localEls(rowEl, 'c').forEach((c) => {
+        const ref = c.getAttribute('r') || '';
+        const letters = ref.replace(/[^A-Z]/g, '');
+        const ci = letters ? colLettersToIndex(letters) : cols.length;
+        const t = c.getAttribute('t') || '';
+        let val = '';
+        if (t === 'inlineStr') {
+          const isEl = localEls(c, 'is')[0];
+          val = isEl ? isEl.textContent : '';
+        } else if (t === 's') {
+          const vEl = localEls(c, 'v')[0];
+          const idx = vEl ? parseInt(vEl.textContent, 10) : -1;
+          val = idx >= 0 && shared ? (shared[idx] || '') : '';
+        } else {
+          const vEl = localEls(c, 'v')[0];
+          val = vEl ? vEl.textContent : '';
+        }
+        cols[ci] = val;
+      });
+      rows[rIdx] = cols;
+    });
+    return rows;
+  }
+  function parseCsvText(text) {
+    text = String(text || '').replace(/^\ufeff/, '');
+    const rows = [];
+    let row = [], cur = '', inQ = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charAt(i);
+      if (inQ) {
+        if (ch === '"') { if (text.charAt(i + 1) === '"') { cur += '"'; i++; } else inQ = false; }
+        else cur += ch;
+      } else if (ch === '"') inQ = true;
+      else if (ch === ',') { row.push(cur); cur = ''; }
+      else if (ch === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+      else if (ch !== '\r') cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+  function importHeaderMap(row) {
+    const map = {};
+    (row || []).forEach((v, i) => { const n = String(v || '').trim(); if (n) map[n] = i; });
+    return map;
+  }
+  function importField(row, hmap, names) {
+    for (let i = 0; i < names.length; i++) {
+      const idx = hmap[names[i]];
+      if (idx !== undefined) {
+        const v = row[idx];
+        if (v !== undefined && v !== null) return String(v).trim();
+      }
+    }
+    return '';
+  }
+  function parsePhotoExcel(u8) {
+    // 第一遍只解压 XML 类文件（不加载照片），找出表头、数据行和图片对应关系
+    const z = fflate.unzipSync(u8, { filter: (f) => f.name.indexOf('xl/media/') !== 0 });
+    const dec = new TextDecoder('utf-8');
+    const textOf = (p) => z[p] ? dec.decode(z[p]) : '';
+    const wbDoc = xmlDocOf(textOf('xl/workbook.xml'));
+    const wbRels = parseRelsText(textOf('xl/_rels/workbook.xml.rels'));
+    let sheetPath = '';
+    localEls(wbDoc, 'sheet').forEach((s) => {
+      const name = s.getAttribute('name') || '';
+      const rel = wbRels[relIdOf(s)];
+      if (!rel) return;
+      const p = rel.target.charAt(0) === '/' ? rel.target.replace(/^\/+/, '') : resolveZipPath('xl', rel.target);
+      if (!sheetPath) sheetPath = p;
+      if (name.indexOf('已拍商品') >= 0) sheetPath = p;
+    });
+    if (!sheetPath || !z[sheetPath]) throw new Error('Excel 里找不到工作表（需要 photo0312 拍照工具导出的含照片 Excel）');
+    let shared = [];
+    if (z['xl/sharedStrings.xml']) {
+      const sdoc = xmlDocOf(dec.decode(z['xl/sharedStrings.xml']));
+      shared = localEls(sdoc, 'si').map((si) => si.textContent || '');
+    }
+    const rows = parseSheetRowsXml(textOf(sheetPath), shared);
+    // 图片和行的对应关系（drawing 锚点）
+    const rowMedia = {};
+    const sheetRelsPath = zipDirname(sheetPath) + '/_rels/' + zipBasename(sheetPath) + '.rels';
+    const sheetRels = parseRelsText(textOf(sheetRelsPath));
+    let drawingPath = '';
+    Object.keys(sheetRels).forEach((rid) => {
+      const r = sheetRels[rid];
+      if (r.type.indexOf('/drawing') >= 0 && !drawingPath) drawingPath = resolveZipPath(zipDirname(sheetPath), r.target);
+    });
+    if (drawingPath && z[drawingPath]) {
+      const drawRelsPath = zipDirname(drawingPath) + '/_rels/' + zipBasename(drawingPath) + '.rels';
+      const drawRels = parseRelsText(textOf(drawRelsPath));
+      const ddoc = xmlDocOf(dec.decode(z[drawingPath]));
+      localEls(ddoc, 'oneCellAnchor').concat(localEls(ddoc, 'twoCellAnchor')).forEach((anc) => {
+        const from = localEls(anc, 'from')[0]; if (!from) return;
+        const rowEl = localEls(from, 'row')[0]; if (!rowEl) return;
+        const blip = localEls(anc, 'blip')[0]; if (!blip) return;
+        const attrs = blip.attributes || [];
+        let rid = '';
+        for (let i = 0; i < attrs.length; i++) if (attrs[i].localName === 'embed') rid = attrs[i].value;
+        const rel = drawRels[rid]; if (!rel) return;
+        const mediaPath = resolveZipPath(zipDirname(drawingPath), rel.target);
+        const rowIdx = parseInt(rowEl.textContent, 10);
+        if (isFinite(rowIdx)) rowMedia[rowIdx] = mediaPath;
+      });
+    }
+    // 找表头
+    let headerRow = -1, hmap = {};
+    for (let i = 0; i < Math.min(rows.length, 12); i++) {
+      const row = rows[i] || [];
+      const names = row.map((x) => String(x || '').trim());
+      if (names.indexOf('商品编码') >= 0 && names.indexOf('国际条码') >= 0 && names.indexOf('商品名称') >= 0) {
+        headerRow = i; hmap = importHeaderMap(row); break;
+      }
+    }
+    if (headerRow < 0) throw new Error('Excel 里没有找到「商品编码 / 国际条码 / 商品名称」表头，请确认是 photo0312 拍照工具导出的 Excel');
+    const records = [];
+    for (let r = headerRow + 1; r < rows.length; r++) {
+      const row = rows[r]; if (!row) continue;
+      const code = importField(row, hmap, ['商品编码']);
+      const barcode = importField(row, hmap, ['国际条码']);
+      const name = importField(row, hmap, ['商品名称']);
+      if (!code && !barcode && !name) continue;
+      records.push({
+        rowIndex: r,
+        code: code, barcode: barcode, name: name,
+        spec: importField(row, hmap, ['规格']), unit: importField(row, hmap, ['单位']),
+        supplier: importField(row, hmap, ['供应商']), cat: importField(row, hmap, ['类别名称']),
+        price: importField(row, hmap, ['零售价']), time: importField(row, hmap, ['拍摄时间', '记录时间']),
+        mediaPath: rowMedia[r] || ''
+      });
+    }
+    const getMedia = (cands) => {
+      const want = {};
+      cands.forEach((c) => { if (c.mediaPath) want[c.mediaPath] = true; });
+      const z2 = fflate.unzipSync(u8, { filter: (f) => !!want[f.name] });
+      const out = {};
+      Object.keys(want).forEach((p) => {
+        if (!z2[p]) return;
+        const ext = p.toLowerCase().split('.').pop();
+        const mime = ext === 'png' ? 'image/png' : (ext === 'webp' ? 'image/webp' : 'image/jpeg');
+        out[p] = { bytes: z2[p], mime: mime };
+      });
+      return out;
+    };
+    return { records: records, getMedia: getMedia };
+  }
+  function parsePhotoZip(u8) {
+    const allNames = [];
+    const zHead = fflate.unzipSync(u8, {
+      filter: (f) => {
+        if (f.name && f.name.charAt(f.name.length - 1) !== '/') allNames.push(f.name);
+        return /(^|\/)index\.csv$/i.test(f.name);
+      }
+    });
+    const dec = new TextDecoder('utf-8');
+    let indexPath = '';
+    Object.keys(zHead).forEach((p) => { if (/(^|\/)index\.csv$/i.test(p)) indexPath = p; });
+    if (!indexPath) throw new Error('ZIP 照片包里没有找到 index.csv，请确认是 photo0312 拍照工具导出的 ZIP 照片包');
+    const rows = parseCsvText(dec.decode(zHead[indexPath]));
+    if (!rows.length) throw new Error('index.csv 是空的');
+    const hmap = importHeaderMap(rows[0]);
+    if (hmap['商品编码'] === undefined && hmap['国际条码'] === undefined) throw new Error('index.csv 格式不对（缺少商品编码/国际条码列）');
+    const photoNames = allNames.filter((n) => /\.(jpe?g|png|webp)$/i.test(n));
+    const records = [];
+    for (let r = 1; r < rows.length; r++) {
+      const row = rows[r]; if (!row || !row.length) continue;
+      const code = importField(row, hmap, ['商品编码']);
+      const barcode = importField(row, hmap, ['国际条码']);
+      const name = importField(row, hmap, ['商品名称']);
+      if (!code && !barcode && !name) continue;
+      let mediaPath = '';
+      const want1 = 'photos/' + code + '_' + barcode + '.jpg';
+      if (photoNames.indexOf(want1) >= 0) mediaPath = want1;
+      else {
+        mediaPath = photoNames.find((n) => {
+          const base = zipBasename(n);
+          return base === code + '_' + barcode + '.jpg' || base.indexOf(code + '_') === 0 || base.indexOf(code + '.') === 0;
+        }) || '';
+      }
+      records.push({
+        code: code, barcode: barcode, name: name,
+        spec: importField(row, hmap, ['规格']), unit: importField(row, hmap, ['单位']),
+        supplier: importField(row, hmap, ['供应商']), cat: importField(row, hmap, ['类别名称']),
+        price: importField(row, hmap, ['零售价']), time: importField(row, hmap, ['拍摄时间', '记录时间']),
+        mediaPath: mediaPath
+      });
+    }
+    const getMedia = (cands) => {
+      const want = {};
+      cands.forEach((c) => { if (c.mediaPath) want[c.mediaPath] = true; });
+      const z2 = fflate.unzipSync(u8, { filter: (f) => !!want[f.name] });
+      const out = {};
+      Object.keys(want).forEach((p) => {
+        if (!z2[p]) return;
+        const ext = p.toLowerCase().split('.').pop();
+        const mime = ext === 'png' ? 'image/png' : (ext === 'webp' ? 'image/webp' : 'image/jpeg');
+        out[p] = { bytes: z2[p], mime: mime };
+      });
+      return out;
+    };
+    return { records: records, getMedia: getMedia };
+  }
+  function setImportMsg(text, cls) {
+    const el = $('#import-msg');
+    el.textContent = text || '';
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+  }
+  function renderImportResult(text, ok) {
+    const el = $('#import-result');
+    if (!text) { el.classList.add('hidden'); el.textContent = ''; return; }
+    el.textContent = text;
+    el.classList.remove('hidden');
+    if (ok === false) { el.style.color = '#92400e'; el.style.background = '#fffbeb'; el.style.borderColor = '#fde68a'; }
+    else { el.style.color = ''; el.style.background = ''; el.style.borderColor = ''; }
+  }
+  function openImportModal() {
+    setImportMsg('', '');
+    renderImportResult('', true);
+    $('#modal-import').classList.remove('hidden');
+    $('#modal-import .modal-body').scrollTop = 0;
+    syncBodyLock();
+  }
+  function closeImportModal() {
+    if (state.importBusy) return;
+    $('#modal-import').classList.add('hidden');
+    syncBodyLock();
+  }
+  async function handleImportFile(file) {
+    if (!file || state.importBusy) return;
+    const name = file.name || '';
+    const lower = name.toLowerCase();
+    if (!/\.(xlsx|zip)$/.test(lower)) {
+      setImportMsg('请选择 photo0312 拍照工具导出的 Excel（.xlsx）或 ZIP（.zip）文件。', 'err');
+      return;
+    }
+    state.importBusy = true;
+    renderImportResult('', true);
+    const inputEl = $('#import-photo-input');
+    if (inputEl) inputEl.disabled = true;
+    setImportMsg('正在读取 ' + name + ' …', 'ok');
+    await new Promise((r) => setTimeout(r, 40));
+    try {
+      const u8 = new Uint8Array(await file.arrayBuffer());
+      let parsed;
+      if (lower.endsWith('.xlsx')) parsed = parsePhotoExcel(u8);
+      else parsed = parsePhotoZip(u8);
+      const records = parsed.records || [];
+      // 去重：图册已有的（国际条码或商品编码）跳过；同一文件内重复也跳过
+      const barcodes = new Set(state.all.map((p) => p.barcode).filter(Boolean));
+      const codes = new Set(state.all.map((p) => p.code).filter(Boolean));
+      const cands = [];
+      let dup = 0, noPhoto = 0;
+      records.forEach((r) => {
+        if (!r.mediaPath) { noPhoto++; return; }
+        if ((r.barcode && barcodes.has(r.barcode)) || (r.code && codes.has(r.code))) { dup++; return; }
+        cands.push(r);
+        if (r.barcode) barcodes.add(r.barcode);
+        if (r.code) codes.add(r.code);
+      });
+      if (!cands.length) {
+        const text = '文件：' + name + '\n已拍商品记录：' + records.length + ' 条；新增 0 个；跳过（图册已有）' + dup + ' 个' + (noPhoto ? '；无照片跳过 ' + noPhoto + ' 条' : '') + '\n没有需要新增的商品。';
+        renderImportResult(text, true);
+        setImportMsg('读取完成，没有新增商品。', 'ok');
+        toast('没有新增商品（都已存在或无照片）');
+        return;
+      }
+      setImportMsg('正在读取 ' + cands.length + ' 个新商品的照片…', 'ok');
+      await new Promise((r) => setTimeout(r, 20));
+      const got = parsed.getMedia(cands);
+      const added = [];
+      let failed = 0;
+      for (let i = 0; i < cands.length; i++) {
+        const r = cands[i];
+        const media = got[r.mediaPath];
+        if (!media) { failed++; continue; }
+        const blob = new Blob([media.bytes], { type: media.mime || 'image/jpeg' });
+        let feat = null, dhash = '';
+        try {
+          const f = await extractFeaturesFromBlob(blob);
+          feat = f.feat; dhash = f.dhash;
+        } catch (e) { console.warn('提取导入商品图片特征失败', e); }
+        const id = 'u:' + Date.now() + ':' + i + ':' + Math.floor(Math.random() * 100000);
+        const rec = {
+          id: id, code: r.code || '', barcode: r.barcode || '', name: r.name || '',
+          supplier: r.supplier || '(未填供应商)', cat: r.cat || '', spec: r.spec || '',
+          unit: r.unit || '', price: r.price || '', time: r.time || fmtNow(),
+          blob: blob, feat: feat, dhash: dhash, imgUrl: URL.createObjectURL(blob)
+        };
+        added.push(rec);
+        if (i % 3 === 0) {
+          setImportMsg('正在处理照片 ' + (i + 1) + ' / ' + cands.length + ' …', 'ok');
+          await new Promise((res) => setTimeout(res, 0));
+        }
+      }
+      if (added.length) {
+        if (state.dbOk) {
+          for (let i = 0; i < added.length; i++) {
+            const c = added[i];
+            try {
+              await idbPut('custom', { id: c.id, code: c.code, barcode: c.barcode, name: c.name, supplier: c.supplier, cat: c.cat, spec: c.spec, unit: c.unit, price: c.price, time: c.time, blob: c.blob, feat: c.feat, dhash: c.dhash });
+            } catch (e) {
+              console.warn('保存导入商品失败', e);
+              state.dbOk = false;
+              showDbWarn('本地数据库写入失败，导入商品只保存在当前页面，关闭前请在下面导出备份。');
+              break;
+            }
+          }
+        }
+        state.custom = state.custom.concat(added);
+      }
+      rebuildProducts();
+      renderAll();
+      const text = '文件：' + name + '\n已拍商品记录：' + records.length + ' 条；新增 ' + added.length + ' 个；跳过（图册已有）' + dup + ' 个' +
+        (noPhoto ? '；无照片跳过 ' + noPhoto + ' 条' : '') + (failed ? '；照片读取失败 ' + failed + ' 条' : '') +
+        (added.length ? '\n新增商品已加入图册（带照片和图片搜索特征），会自动保存到本机。' : '');
+      renderImportResult(text, added.length > 0);
+      setImportMsg('导入完成。', added.length > 0 ? 'ok' : '');
+      toast(added.length ? ('已导入 ' + added.length + ' 个商品') : '没有新增商品');
+    } catch (e) {
+      console.error(e);
+      setImportMsg('导入失败：' + (e.message || e), 'err');
+      renderImportResult('', true);
+      toast('导入失败：' + (e.message || e), 'err');
+    } finally {
+      state.importBusy = false;
+      if (inputEl) { inputEl.disabled = false; inputEl.value = ''; }
+    }
+  }
+
   // ---------- 备份 / 恢复 / CSV ----------
   function setManageMsg(text, cls) {
     const el = $('#manage-msg');
@@ -1820,10 +2225,21 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
       }
     });
     $('#btn-image-search').addEventListener('click', openImgSearch);
-    $('#btn-add').addEventListener('click', () => {
+    $('#btn-import').addEventListener('click', openImportModal);
+    $('#btn-import-manage').addEventListener('click', openImportModal);
+    $('#import-close').addEventListener('click', closeImportModal);
+    $('#import-close2').addEventListener('click', closeImportModal);
+    $('#modal-import').addEventListener('click', (e) => { if (e.target.id === 'modal-import') closeImportModal(); });
+    $('#import-manual-add').addEventListener('click', () => {
+      if (state.importBusy) return;
+      closeImportModal();
       const q = state.search.trim();
       const bc = /^\d{6,14}$/.test(q) ? q : '';
       openAdd(state.selectedSupplier || '', bc);
+    });
+    $('#import-photo-input').addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleImportFile(f);
     });
     $('#btn-add-supplier').addEventListener('click', () => openAdd(state.selectedSupplier, ''));
     $('#btn-restock').addEventListener('click', openRestock);
@@ -2018,6 +2434,7 @@ window.CATALOG_BASE = [["0305634","8850092265717","Hygiene柔顺剂（红色）2
       if (e.key !== 'Escape') return;
       if (!$('#lightbox').classList.contains('hidden')) { $('#lightbox').classList.add('hidden'); syncBodyLock(); return; }
       if (!$('#modal-restock').classList.contains('hidden')) { closeRestock(); return; }
+      if (!$('#modal-import').classList.contains('hidden')) { closeImportModal(); return; }
       if (!$('#modal-img').classList.contains('hidden')) { closeImgSearch(); return; }
       if (!$('#modal-add').classList.contains('hidden')) { closeAdd(); return; }
       if (!$('#modal-detail').classList.contains('hidden')) closeDetail();
